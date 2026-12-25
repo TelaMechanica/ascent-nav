@@ -42,6 +42,7 @@ plus the RF range ring, plus a maneuver, is enough to collapse the ring to a poi
 | `sims/range_only_localization_sim.py` | can RF range + dead-reckoning localize *without* vision? |
 | `sims/end_to_end_nomap_sim.py` | the full no-map chain: FPV-VO speed → RF-range EKF → 2-D fix |
 | `docs/fusion-design.md` | the EKF design that combines all three into one estimate |
+| `onboard/` | **the runnable localizer** — reads real MAVLink + RF range and produces a live GPS-loss fix |
 
 All three are pure Python + numpy and print their own result tables:
 
@@ -119,6 +120,21 @@ slow for an embedded target. The geometry (perspective correction) is tractable;
 sensor — is the wall. That negative result is *why* this project uses the camera as a speed
 sensor instead of a localizer. The map-matching path is best treated as an optional refinement
 that occasionally snaps the estimate tighter, never the critical path.
+
+## Runnable on-device localizer (`onboard/`)
+
+The sims above are the *why*; [`onboard/`](onboard/) is the *thing you run*. It's a
+small C daemon for an Ascent VRX Pro / MAX-class goggle that reads real MAVLink
+telemetry (heading + ground speed) from the public ascent-picker telemetry ring,
+reads the RF link-range the firmware already emits, runs the same range +
+dead-reckoning EKF, and prints a live GPS-loss position fix with a covariance
+radius. Build with `make` (host) or `make cross` (aarch64); `make test` validates
+the MAVLink parser against authoritative **pymavlink** frames and replays a known
+trajectory through the real filter.
+
+It is **validated in simulation and cross-builds for the target, but has not yet
+run on a powered goggle** — see [`onboard/README.md`](onboard/README.md) for exactly
+what's proven and the bench bring-up checklist.
 
 ## Design
 

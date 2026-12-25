@@ -1,5 +1,7 @@
 __pycache__/
 *.pyc
+build/
+onboard/build/
 .venv/
 venv/
 *.egg-info/
