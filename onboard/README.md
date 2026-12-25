@@ -16,6 +16,7 @@ This is the *runnable* counterpart to the simulations in the repo root — same
 filter, now reading real inputs on the device.
 
 ```mermaid
+%%{init:{'theme':'base','themeVariables':{'fontFamily':'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace','primaryColor':'#f4efe4','primaryBorderColor':'#55637a','primaryTextColor':'#20283a','lineColor':'#55637a','fontSize':'14px'}}}%%
 stateDiagram-v2
   [*] --> no_anchor
   no_anchor --> gps: first GPS fix (set origin)

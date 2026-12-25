@@ -24,7 +24,16 @@ navigation method, filter and analysis are original to this project.
 
 ## How it works
 
-![ascent-nav system overview — the quad's own forward FPV camera (native 19 mm, tilted down by a pilot-set angle) sees the ground slide past as it flies, giving ground speed from the pilot's existing video; the RF link reports range to the ground station; fused, they give position after GPS loss](docs/system-overview.png)
+```mermaid
+%%{init:{'theme':'base','themeVariables':{'fontFamily':'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace','primaryColor':'#f4efe4','primaryBorderColor':'#55637a','primaryTextColor':'#20283a','lineColor':'#55637a','fontSize':'14px'}}}%%
+flowchart LR
+  IMU["attitude dead-reckoning<br/>(MAVLink ATTITUDE)"] -->|"heading + motion · drifts"| EKF["fusion EKF"]:::accent
+  RF["RF link-range<br/>to ground station"] -->|"radial ring · GPS-independent"| EKF
+  VO["FPV visual odometry<br/>(forward camera, frame-to-frame)"] -->|"ground speed · map-independent"| EKF
+  EKF --> FIX["position + heading<br/>+ covariance radius"]:::pos
+  classDef accent fill:#f4efe4,stroke:#c2560f,stroke-width:2px,color:#20283a;
+  classDef pos fill:#f4efe4,stroke:#5b7a1e,stroke-width:2px,color:#20283a;
+```
 
 Three GPS-independent signals, each insufficient alone, cover each other's gaps:
 
@@ -47,11 +56,14 @@ straight at / away from the station               →  bearing never changes →
 ## Run it (`onboard/`)
 
 ```mermaid
+%%{init:{'theme':'base','themeVariables':{'fontFamily':'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace','primaryColor':'#f4efe4','primaryBorderColor':'#55637a','primaryTextColor':'#20283a','lineColor':'#55637a','fontSize':'14px'}}}%%
 flowchart TD
   TAP["ascent-picker telemetry ring<br/>/tmp/ascent_ttyS2_rx.ring"] -->|MAVLink bytes| PARSE["MAVLink parser<br/>ATTITUDE · VFR_HUD · GPS_RAW_INT · GLOBAL_POSITION_INT"]
   DIST["RF range source<br/>(emitted Distance)"] -->|"range (m)"| EKF
-  PARSE -->|"heading · speed · GPS fix"| EKF["range + dead-reckoning EKF"]
-  EKF --> OUT["JSON fix per step<br/>px · py · radius_m · mode"]
+  PARSE -->|"heading · speed · GPS fix"| EKF["range + dead-reckoning EKF"]:::accent
+  EKF --> OUT["JSON fix per step<br/>px · py · radius_m · mode"]:::pos
+  classDef accent fill:#f4efe4,stroke:#c2560f,stroke-width:2px,color:#20283a;
+  classDef pos fill:#f4efe4,stroke:#5b7a1e,stroke-width:2px,color:#20283a;
 ```
 
 ```bash
