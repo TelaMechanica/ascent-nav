@@ -24,7 +24,7 @@ navigation method, filter and analysis are original to this project.
 
 ## How it works
 
-![ascent-nav system overview — a drone with a downward camera measures its ground speed from frame-to-frame optical flow while the RF link reports its range to the ground station; fused, they give position after GPS loss](docs/system-overview.png)
+![ascent-nav system overview — the quad's own forward FPV camera (native 19 mm, tilted down by a pilot-set angle) sees the ground slide past as it flies, giving ground speed from the pilot's existing video; the RF link reports range to the ground station; fused, they give position after GPS loss](docs/system-overview.png)
 
 Three GPS-independent signals, each insufficient alone, cover each other's gaps:
 
