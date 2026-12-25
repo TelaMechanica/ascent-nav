@@ -24,13 +24,7 @@ navigation method, filter and analysis are original to this project.
 
 ## How it works
 
-```mermaid
-flowchart LR
-  IMU["attitude dead-reckoning<br/>(MAVLink ATTITUDE)"] -->|"heading + motion · drifts"| EKF["fusion EKF"]
-  RF["RF link-range<br/>to ground station"] -->|"radial ring · GPS-independent"| EKF
-  VO["FPV visual odometry<br/>(frame-to-frame flow)"] -->|"ground speed · map-independent"| EKF
-  EKF --> FIX["position + heading<br/>+ covariance radius"]
-```
+![ascent-nav system overview — a drone with a downward camera measures its ground speed from frame-to-frame optical flow while the RF link reports its range to the ground station; fused, they give position after GPS loss](docs/system-overview.png)
 
 Three GPS-independent signals, each insufficient alone, cover each other's gaps:
 
