@@ -1,102 +1,100 @@
 # ascent-nav
 
-**A GPS-loss position aid for digital-FPV drones — runnable on-device, backed by simulation.**
+**Keep a position fix after GPS loss — on an Ascent VRX, with the gear you already fly.**
 
-When a drone loses GPS, this produces a 2-D position fix from signals that survive the outage: the
-**RF link-range** to the ground station (a radio measurement, independent of GPS) and **dead-reckoning**
-from the flight controller's attitude and speed over standard MAVLink — fused in an extended Kalman
-filter that reports position with an honest uncertainty radius.
+If your aircraft loses GPS, `ascent-nav` still gives you a position (with an honest error radius) from
+things an Ascent VRX setup already has — no second radio, no extra sensor on the aircraft, no map:
 
-Two layers:
+- the **RF link-range** the VRX measures to the aircraft (a radio distance that doesn't depend on GPS), and
+- the flight controller's **attitude and speed** over MAVLink, for dead-reckoning.
 
-- **[`onboard/`](onboard/)** — a small C daemon that runs on the goggle/receiver and does exactly that,
-  live. Cross-builds for the device (aarch64), reads real MAVLink, emits a fix each step. **This is the
-  thing you run.**
-- **[`sims/`](sims/)** — Monte-Carlo studies that validate the method and extend it: adding **FPV visual
-  odometry** (ground speed straight from the camera frames) tightens the fix to **~8 m under a loiter,
-  with no map match**, and the studies map exactly where it works and where it doesn't.
+It runs on the VRX itself (**Ascent VRX Max / Pro**, RK3568) and needs no other app. The research arm then
+shows how adding your **own FPV camera as a ground-speed sensor** tightens the fix further — the next layer
+to build on top.
 
-Independent R&D by TelaMechanica. It consumes standard ArduPilot/MAVLink telemetry and depends on no
-other program; the navigation method, filter and analysis are original to this project.
+Two parts:
+
+- **[`onboard/`](onboard/)** — the thing you run: a small daemon for the VRX that reads MAVLink + the link
+  range and prints a live position fix.
+- **[`sims/`](sims/)** — the research behind it: where it works, where it doesn't, and the FPV-camera speed
+  method that takes it to ~8 m with no map.
+
+By TelaMechanica, for the Ascent platform — standalone, ArduPilot/ArduCopter aircraft.
 
 ---
 
 ## How it works
 
-```mermaid
-%%{init:{'theme':'base','themeVariables':{'fontFamily':'"Cascadia Mono","IBM Plex Mono",Consolas,monospace','primaryColor':'#e9e5dc','primaryBorderColor':'#706b63','primaryTextColor':'#0a0a0a','lineColor':'#706b63','fontSize':'14px'}}}%%
-flowchart LR
-  IMU["attitude dead-reckoning<br/>(MAVLink ATTITUDE)"] -->|"heading + motion · drifts"| EKF["fusion EKF"]:::accent
-  RF["RF link-range<br/>to ground station"] -->|"radial ring · GPS-independent"| EKF
-  VO["FPV visual odometry<br/>(forward camera, frame-to-frame)"] -->|"ground speed · map-independent"| EKF
-  EKF --> FIX["position + heading<br/>+ covariance radius"]:::pos
-  classDef accent fill:#e9e5dc,stroke:#ff5a1f,stroke-width:2px,color:#0a0a0a;
-  classDef pos fill:#e9e5dc,stroke:#b7f000,stroke-width:2.5px,color:#0a0a0a;
-```
+A single range measurement puts the aircraft *somewhere on a ring* around the VRX — right distance, unknown
+bearing. Give the filter a velocity and fly a gentle turn, and that ring collapses to a point; the flight
+controller's attitude dead-reckons between updates. An EKF ties it together and publishes position plus an
+uncertainty radius that grows and shrinks with whatever it currently has.
 
-Three GPS-independent signals, each insufficient alone, cover each other's gaps:
+The weak link during a GPS dropout is the *velocity* — the FC's own speed estimate drifts once GPS is gone.
+That's the whole reason for the camera: your FPV cam, at its fixed tilt, watches the ground slide past as
+you fly, and that gives a **GPS-independent ground speed** (height + tilt turn pixel motion into metres).
+It's a speed sensor, not a map-matcher — matching live video to stored map tiles doesn't survive real
+appearance differences (see [What doesn't work](#what-doesnt-work)). Today the daemon dead-reckons from the
+FC's MAVLink speed; the camera-speed upgrade is the sim-proven next step.
 
-| Source | Gives | Weakness alone |
-|---|---|---|
-| attitude dead-reckoning (`ATTITUDE`) | heading + incremental motion | drifts without bound |
-| RF link-range | radial distance — a ring | 1-D, no bearing |
-| FPV visual odometry | ground speed, map-independent | needs height (scale) + texture |
+## Install & run
 
-The key move: the camera is a **speed sensor**, not a map-matcher. Measuring how fast the ground slides
-past is easy and works wherever there's texture; matching the view to a stored map is not (see *What
-doesn't work*). Speed + range + a maneuver collapses the ring to a point:
+> **Status: bench-stage.** It cross-builds for the VRX and is validated in simulation, but has **not** yet
+> run on a powered VRX. Treat the steps below as bring-up, not a flip-and-fly product. You need to be
+> comfortable getting a shell on your VRX.
 
-```
-one range                                        →  aircraft lies on a ring (bearing unknown)
-+ a maneuver that changes bearing + another range →  the rings intersect → a point
-straight at / away from the station               →  bearing never changes → ring never collapses
-```
+**You need**
+- an Ascent VRX **Max** or **Pro** (the ground station);
+- an ArduPilot/ArduCopter aircraft on the VRX link, with its MAVLink telemetry forwarded over the link;
+- developer access to your VRX (Service Mode / shell — see Ascent Control);
+- a toolchain (`gcc`, `aarch64-linux-gnu-gcc`), or a prebuilt binary from Releases.
 
-## Run it (`onboard/`)
-
-```mermaid
-%%{init:{'theme':'base','themeVariables':{'fontFamily':'"Cascadia Mono","IBM Plex Mono",Consolas,monospace','primaryColor':'#e9e5dc','primaryBorderColor':'#706b63','primaryTextColor':'#0a0a0a','lineColor':'#706b63','fontSize':'14px'}}}%%
-flowchart TD
-  TEL["MAVLink telemetry source<br/>(UDP / serial / stdin — you choose)"] -->|MAVLink bytes| PARSE["MAVLink parser<br/>ATTITUDE · VFR_HUD · GPS_RAW_INT · GLOBAL_POSITION_INT"]
-  DIST["RF range source<br/>(pluggable)"] -->|"range (m)"| EKF
-  PARSE -->|"heading · speed · GPS fix"| EKF["range + dead-reckoning EKF"]:::accent
-  EKF --> OUT["JSON fix per step<br/>px · py · radius_m · mode"]:::pos
-  classDef accent fill:#e9e5dc,stroke:#ff5a1f,stroke-width:2px,color:#0a0a0a;
-  classDef pos fill:#e9e5dc,stroke:#b7f000,stroke-width:2.5px,color:#0a0a0a;
-```
-
+**1 · Build**
 ```bash
 cd onboard
-make test     # validate the MAVLink parser (vs pymavlink) + replay the filter
-make cross    # static aarch64 binary for the goggle
-./build/ascent_nav_localizer --mavlink udp:14550 --distance-file /tmp/ascent_distance_m
+make test     # sanity-check: MAVLink parser + filter (needs python3 + pymavlink)
+make cross    # -> build/ascent_nav_localizer.aarch64   (static; runs on the VRX)
 ```
 
-**Proven today:** MAVLink v1/v2 parse against authoritative reference frames (1150/0), the EKF, the full
-replay (a loiter converges to ~7 m, a radial control stays ~30 m — the observability result), and a clean
-cross-build for the device. **Not yet proven:** running on a powered goggle — the live path is
-bench-unverified. Details and bring-up steps in [`onboard/README.md`](onboard/README.md).
+**2 · Copy it to the VRX**
+```bash
+scp build/ascent_nav_localizer.aarch64 root@<vrx-ip>:/tmp/ascent_nav
+```
+
+**3 · Wire the two feeds**
+- **MAVLink in** — point `--mavlink` at wherever the FC stream is reachable on the VRX: a UDP port
+  (`udp:14550`), a serial device (`serial:/dev/ttyS3:115200`), or stdin. Nothing else has to be installed.
+- **Range in** — the VRX already reports link distance (the `Distance:…m` in the OSD / DVR subtitles). Feed
+  that number into a file and pass it with `--distance-file`. A small tail/adapter for your setup is the one
+  piece not yet bundled.
+
+**4 · Run it**
+```bash
+ssh root@<vrx-ip> '/tmp/ascent_nav --mavlink udp:14550 --distance-file /tmp/ascent_distance_m --hz 5'
+```
+One JSON line per step:
+```
+{"t_ms":…,"mode":"gps","px":12.4,"py":-3.9,"radius_m":6.3,"range_m":128.0,"gps_fix":3}
+```
+While GPS is healthy it tracks GPS. When GPS drops, `mode` flips to `deadreckon` and it holds position from
+the link range + dead-reckoning — **fly a gentle loiter during the dropout**, which is what collapses the
+fix. Full option list and the bench bring-up checklist: [`onboard/README.md`](onboard/README.md).
 
 ## The research behind it (`sims/`)
 
-Pure Python + numpy; each prints its own table.
+Pure Python + numpy; each script prints its own table (`python3 sims/<name>.py`).
 
-```bash
-pip install -r requirements.txt
-python3 sims/range_only_localization_sim.py   # RF range + dead-reckoning (the onboard method)
-python3 sims/fpv_vo_groundspeed_sim.py        # ground speed from FPV frames
-python3 sims/end_to_end_nomap_sim.py          # full no-map chain: VO speed → RF-range EKF
-```
+**Ground speed from your FPV camera** (`fpv_vo_groundspeed_sim.py`) — warp two frames to a common view with
+the known tilt + FOV, measure how far the ground moved, scale by height. ~6% error to 200 m AGL, ~15% at
+400 m; the dominant error is the height scale, not the flow. No low-altitude floor (unlike a PMW3901-class
+sensor).
 
-**Ground speed from FPV frames** — warp consecutive frames to nadir (known attitude + FOV), measure the
-pixel displacement, scale by height. Accuracy ~6% to 200 m AGL, ~15% at 400 m; the dominant error is the
-height scale, not the flow. No low-altitude floor (unlike a PMW3901-class sensor).
+**Range-only localization** (`range_only_localization_sim.py`) — one VRX + dead-reckoning collapses the ring
+**only with a maneuver** (a straight run at/away from the VRX is unobservable) and **only as well as the
+velocity** (good GPS-independent speed → ~5–15 m; speed frozen at GPS loss → catastrophic on turns).
 
-**Range-only localization** — a single ground station + dead-reckoning collapses the ring **only with
-trajectory diversity** (radial flight is unobservable) and **only as well as the velocity** (a realistic
-GPS-independent velocity → ~5–15 m; a velocity frozen at GPS loss → catastrophic on turns).
-
-**End-to-end no-map fix** — feeding FPV-VO speed into the range EKF; median final error (RF σ = 6 m):
+**End-to-end, no map** (`end_to_end_nomap_sim.py`) — feed the FPV-camera speed into the range filter; median
+final error (RF σ = 6 m):
 
 | alt AGL | arc (loiter) | zigzag | tangential | radial (control) |
 |---:|---:|---:|---:|---:|
@@ -106,33 +104,27 @@ GPS-independent velocity → ~5–15 m; a velocity frozen at GPS loss → catast
 | 800 m | 14.2 | 44.5 | 42.4 | 68.0 |
 
 A smooth loiter gives a single-digit-metre fix to ~400 m AGL with no map — and a loiter is the natural
-GPS-loss failsafe behaviour anyway. The EKF design is in [`docs/fusion-design.md`](docs/fusion-design.md).
+GPS-loss failsafe anyway. EKF design: [`docs/fusion-design.md`](docs/fusion-design.md).
 
 ## What doesn't work
 
 The original idea was to localize by matching the live camera to stored overhead map tiles. Against real
-cross-date imagery it fails: look-alike terrain produces confident *wrong* matches, and the only
-configuration accurate enough to avoid that is far too slow for an embedded target. The geometry is
-tractable; the **appearance gap** (date/season/lighting/sensor differences between camera and map) is the
-wall. That negative is *why* the camera is used for speed, not position. Map-matching is at best an
-occasional refinement, never the critical path.
+cross-date imagery it fails: look-alike terrain produces confident *wrong* matches, and the only config
+accurate enough to avoid that is far too slow for the VRX. The geometry is tractable; the **appearance gap**
+(date, season, light, sensor) is the wall. That's why the camera is used for speed, not position —
+map-matching is at best an occasional refinement, never the critical path.
 
-## Scope & honest limits
+## Scope & limits
 
-- **Target:** ArduPilot/ArduCopter airframes with standard MAVLink telemetry routed to the link.
-- **Onboard localizer:** validated in simulation and cross-builds for the device; **not yet run on
-  powered hardware.** A ~100 m transient can occur right after GPS loss before the range reins the
-  dead-reckoning in; the covariance radius reflects it.
-- **FPV-VO + no-map fusion:** simulation only so far — the richer version to build on top of the runnable
-  localizer.
-- **RF range figures** (~6–11 m 1-σ, ~150 ms, ~4 m close-range floor) come from a recorded comparison
-  against ArduPilot's distance-to-home; validating persistence through a real GPS outage is an open item.
-
-## References
-
-- [ArduPilot](https://ardupilot.org/) / [MAVLink](https://mavlink.io/) — the telemetry this consumes.
-- Classical monocular **visual odometry** / **optical-flow** — the speed-from-flow and scale-from-height basis.
+- **Target:** ArduPilot/ArduCopter aircraft on an Ascent VRX (Max / Pro) link with MAVLink routed over it.
+- **Onboard localizer:** sim-validated and cross-builds for the VRX; **not yet run on a powered VRX.** Right
+  after GPS loss the fix can swing (~100 m worst case in the test) before the range reins the dead-reckoning
+  in; the covariance radius shows it.
+- **FPV-camera speed + no-map fusion:** simulation so far — the next layer on top of the runnable localizer.
+- **RF range figures** (~6–11 m 1-σ, ~150 ms, ~4 m close-range floor) are from a recorded comparison of the
+  VRX's reported range against ArduPilot's distance-to-home; proving that range holds through a real GPS
+  outage is the open item.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Contributions, replications and counter-results welcome.
+MIT — see [LICENSE](LICENSE). Issues, replications, and counter-results welcome.

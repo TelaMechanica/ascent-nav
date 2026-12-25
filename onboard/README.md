@@ -15,17 +15,10 @@ radius each step. **Scope: ArduPilot/ArduCopter airframes with MAVLink telemetry
 This is the *runnable* counterpart to the simulations in the repo root — same
 filter, now reading real inputs on the device.
 
-```mermaid
-%%{init:{'theme':'base','themeVariables':{'fontFamily':'"Cascadia Mono","IBM Plex Mono",Consolas,monospace','primaryColor':'#e9e5dc','primaryBorderColor':'#706b63','primaryTextColor':'#0a0a0a','lineColor':'#706b63','fontSize':'14px'}}}%%
-stateDiagram-v2
-  [*] --> no_anchor
-  no_anchor --> gps: first GPS fix (set origin)
-  gps --> deadreckon: GPS lost
-  deadreckon --> gps: GPS restored (re-anchor)
-  gps: gps — fix tracks GPS, origin anchored
-  deadreckon: deadreckon — RF range + attitude/speed dead-reckoning
-  no_anchor: no_anchor — never had GPS, cannot localize yet
-```
+It has three modes: **gps** (GPS healthy — the fix tracks GPS and anchors the local
+origin), **deadreckon** (GPS lost — hold position from the RF range + attitude/speed
+dead-reckoning), and **no_anchor** (never had GPS yet, so there's no origin to
+localize against).
 
 ## What it reads, and why that's safe
 
