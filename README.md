@@ -1,176 +1,132 @@
 # ascent-nav
 
-**Open R&D: GPS-denied drone positioning from RF link-range + FPV visual odometry.**
+**A GPS-loss position aid for digital-FPV drones — runnable on-device, backed by simulation.**
 
-A small, reproducible study of whether a drone that has lost GPS can still produce a
-useful 2-D position fix using only things it already has on a digital-FPV link — the
-link-range estimate to the ground station, and the FPV camera video — fused with the
-flight controller's attitude. No map, no extra sensors, no rangefinder.
+When a drone loses GPS, this produces a 2-D position fix from signals that survive the outage: the
+**RF link-range** to the ground station (a radio measurement, independent of GPS) and **dead-reckoning**
+from the flight controller's attitude and speed over standard MAVLink — fused in an extended Kalman
+filter that reports position with an honest uncertainty radius.
 
-The headline: **a smooth loiter/orbit yields an ~8 m position fix up to ~400 m AGL with
-no map match at all**, from RF range + camera-derived ground speed alone. This is the
-interesting result, and it sidesteps the part of the problem that *doesn't* work (matching
-the live camera to stored map tiles — see "What doesn't work" below).
+Two layers:
 
-Everything here is **Monte-Carlo simulation grounded in a published error budget** — it is
-R&D, not a hardware-validated product. The point is to share the method, the numbers, and
-the honest negatives so others can build on or shoot holes in it.
+- **[`onboard/`](onboard/)** — a small C daemon that runs on the goggle/receiver and does exactly that,
+  live. Cross-builds for the device (aarch64), reads real MAVLink, emits a fix each step. **This is the
+  thing you run.**
+- **[`sims/`](sims/)** — Monte-Carlo studies that validate the method and extend it: adding **FPV visual
+  odometry** (ground speed straight from the camera frames) tightens the fix to **~8 m under a loiter,
+  with no map match**, and the studies map exactly where it works and where it doesn't.
+
+Independent R&D by TelaMechanica. It consumes standard ArduPilot/MAVLink telemetry and TelaMechanica's
+own open [`ascent-picker`](https://github.com/TelaMechanica/ascent-picker) telemetry interface; the
+navigation method, filter and analysis are original to this project.
 
 ---
 
-## The idea
+## How it works
 
-During GPS loss, three GPS-independent signals are each individually insufficient but
-jointly useful:
+```mermaid
+flowchart LR
+  IMU["attitude dead-reckoning<br/>(MAVLink ATTITUDE)"] -->|"heading + motion · drifts"| EKF["fusion EKF"]
+  RF["RF link-range<br/>to ground station"] -->|"radial ring · GPS-independent"| EKF
+  VO["FPV visual odometry<br/>(frame-to-frame flow)"] -->|"ground speed · map-independent"| EKF
+  EKF --> FIX["position + heading<br/>+ covariance radius"]
+```
 
-| Source | Gives you | On its own |
+Three GPS-independent signals, each insufficient alone, cover each other's gaps:
+
+| Source | Gives | Weakness alone |
 |---|---|---|
-| **IMU / attitude dead-reckoning** (FC EKF, MAVLink `ATTITUDE`) | heading + incremental motion | drifts without bound |
-| **RF link-range** (ground-station distance estimate) | a *ring* — radial distance only | 1-D, no bearing |
-| **FPV visual odometry** (frame-to-frame flow) | *ground speed*, map-independent | needs scale (height) + texture |
+| attitude dead-reckoning (`ATTITUDE`) | heading + incremental motion | drifts without bound |
+| RF link-range | radial distance — a ring | 1-D, no bearing |
+| FPV visual odometry | ground speed, map-independent | needs height (scale) + texture |
 
-Note the reframing: the camera is used as a **speed sensor**, not a localizer. Matching the
-view to a map is hard (appearance changes with date/season/sensor); measuring how fast the
-ground slides past is comparatively easy and works wherever there's texture. That speed,
-plus the RF range ring, plus a maneuver, is enough to collapse the ring to a point.
+The key move: the camera is a **speed sensor**, not a map-matcher. Measuring how fast the ground slides
+past is easy and works wherever there's texture; matching the view to a stored map is not (see *What
+doesn't work*). Speed + range + a maneuver collapses the ring to a point:
 
-## What's here
+```
+one range                                        →  aircraft lies on a ring (bearing unknown)
++ a maneuver that changes bearing + another range →  the rings intersect → a point
+straight at / away from the station               →  bearing never changes → ring never collapses
+```
 
-| File | What it shows |
-|---|---|
-| `sims/fpv_vo_groundspeed_sim.py` | FPV-frame visual odometry ground-speed accuracy vs altitude |
-| `sims/range_only_localization_sim.py` | can RF range + dead-reckoning localize *without* vision? |
-| `sims/end_to_end_nomap_sim.py` | the full no-map chain: FPV-VO speed → RF-range EKF → 2-D fix |
-| `docs/fusion-design.md` | the EKF design that combines all three into one estimate |
-| `onboard/` | **the runnable localizer** — reads real MAVLink + RF range and produces a live GPS-loss fix |
+## Run it (`onboard/`)
 
-All three are pure Python + numpy and print their own result tables:
+```mermaid
+flowchart TD
+  TAP["ascent-picker telemetry ring<br/>/tmp/ascent_ttyS2_rx.ring"] -->|MAVLink bytes| PARSE["MAVLink parser<br/>ATTITUDE · VFR_HUD · GPS_RAW_INT · GLOBAL_POSITION_INT"]
+  DIST["RF range source<br/>(emitted Distance)"] -->|"range (m)"| EKF
+  PARSE -->|"heading · speed · GPS fix"| EKF["range + dead-reckoning EKF"]
+  EKF --> OUT["JSON fix per step<br/>px · py · radius_m · mode"]
+```
+
+```bash
+cd onboard
+make test     # validate the MAVLink parser (vs pymavlink) + replay the filter
+make cross    # static aarch64 binary for the goggle
+./build/ascent_nav_localizer --ring /tmp/ascent_ttyS2_rx.ring --distance-file /tmp/ascent_distance_m
+```
+
+**Proven today:** MAVLink v1/v2 parse against authoritative reference frames (1150/0), the EKF, the full
+replay (a loiter converges to ~7 m, a radial control stays ~30 m — the observability result), and a clean
+cross-build for the device. **Not yet proven:** running on a powered goggle — the live path is
+bench-unverified. Details and bring-up steps in [`onboard/README.md`](onboard/README.md).
+
+## The research behind it (`sims/`)
+
+Pure Python + numpy; each prints its own table.
 
 ```bash
 pip install -r requirements.txt
-python3 sims/fpv_vo_groundspeed_sim.py
-python3 sims/range_only_localization_sim.py
-python3 sims/end_to_end_nomap_sim.py
+python3 sims/range_only_localization_sim.py   # RF range + dead-reckoning (the onboard method)
+python3 sims/fpv_vo_groundspeed_sim.py        # ground speed from FPV frames
+python3 sims/end_to_end_nomap_sim.py          # full no-map chain: VO speed → RF-range EKF
 ```
 
----
+**Ground speed from FPV frames** — warp consecutive frames to nadir (known attitude + FOV), measure the
+pixel displacement, scale by height. Accuracy ~6% to 200 m AGL, ~15% at 400 m; the dominant error is the
+height scale, not the flow. No low-altitude floor (unlike a PMW3901-class sensor).
 
-## Results
+**Range-only localization** — a single ground station + dead-reckoning collapses the ring **only with
+trajectory diversity** (radial flight is unobservable) and **only as well as the velocity** (a realistic
+GPS-independent velocity → ~5–15 m; a velocity frozen at GPS loss → catastrophic on turns).
 
-### 1. Ground speed from FPV frames (`fpv_vo_groundspeed_sim.py`)
+**End-to-end no-map fix** — feeding FPV-VO speed into the range EKF; median final error (RF σ = 6 m):
 
-Warp two consecutive frames to a common nadir view (inverse perspective mapping, using the
-known attitude + FOV), measure the pixel displacement, scale to metres by the ground sample
-distance (height ÷ focal length). Metric scale comes from **barometric height-above-takeoff**
-(GPS-independent); the simulation shows this is the robust scale source and the dominant
-error term — recovering scale from the RF range-rate instead **does not work** (too coarse/slow).
-
-| alt AGL (m) | ground-speed error |
-|---:|---:|
-| 25–100 | ~6 % |
-| 200 | ~9 % |
-| 400 | ~15 % |
-| 800 | ~26 % |
-
-Error decomposition at 100 m: **height-scale 5.2 %** (dominant) > de-rotation 3.2 % > dt bias
-1.6 % > flow pixel noise 1.1 %. Unlike a small onboard optical-flow sensor, this has **no
-low-altitude floor** — the FPV camera resolves ground texture at height; the ceiling is set
-by de-rotation accuracy (how well FC attitude *rates* remove rotational flow).
-
-### 2. Range-only localization (`range_only_localization_sim.py`)
-
-Can a *single* ranging ground station plus a dead-reckoning velocity triangulate 2-D position
-over time, with no vision? Yes — **conditionally**:
-
-- **Trajectory diversity is required.** Flying straight at/away from the station (radial) is
-  near-unobservable (~25 m even with perfect velocity) — the bearing never changes. The
-  aircraft must maneuver.
-- **Velocity quality is the binding constraint.** With a realistic GPS-independent velocity
-  (attitude heading + an assumed/airspeed magnitude) it reaches ~5–15 m on diverse paths;
-  a coasting inertial velocity drifts to ~30–40 m; a velocity *frozen* at the moment of GPS
-  loss is catastrophic on turns (~200 m+).
-
-### 3. End-to-end no-map fix (`end_to_end_nomap_sim.py`)
-
-Feed the FPV-VO ground speed (with its altitude-dependent error) into the RF-range EKF.
-Median final position error (m), RF σ = 6 m:
-
-| alt AGL | arc (smooth turn) | zigzag | tangential | radial (control) |
+| alt AGL | arc (loiter) | zigzag | tangential | radial (control) |
 |---:|---:|---:|---:|---:|
 | 50 m  | **7.6** | 23.7 | 18.1 | 65.2 |
 | 100 m | **8.1** | 27.8 | 25.1 | 30.6 |
-| 200 m | **7.5** | 28.2 | 22.3 | 49.3 |
 | 400 m | **9.5** | 36.0 | 21.2 | 45.1 |
 | 800 m | 14.2 | 44.5 | 42.4 | 68.0 |
 
-**Takeaways:** (a) a smooth sustained turn gives a single-digit-metre fix to ~400 m AGL with
-no map; (b) trajectory shape is the operational lever — loiter/orbit wins, which is the
-natural GPS-loss-failsafe behaviour anyway; (c) radial run-out is the negative control and
-fails, as the observability analysis predicts.
+A smooth loiter gives a single-digit-metre fix to ~400 m AGL with no map — and a loiter is the natural
+GPS-loss failsafe behaviour anyway. The EKF design is in [`docs/fusion-design.md`](docs/fusion-design.md).
 
----
+## What doesn't work
 
-## What doesn't work (the honest negative)
+The original idea was to localize by matching the live camera to stored overhead map tiles. Against real
+cross-date imagery it fails: look-alike terrain produces confident *wrong* matches, and the only
+configuration accurate enough to avoid that is far too slow for an embedded target. The geometry is
+tractable; the **appearance gap** (date/season/lighting/sensor differences between camera and map) is the
+wall. That negative is *why* the camera is used for speed, not position. Map-matching is at best an
+occasional refinement, never the critical path.
 
-The original idea was to localize by **matching the live camera view to stored overhead map
-tiles**. In testing against real cross-date imagery this fails: look-alike terrain produces
-confident *wrong* matches, and the one configuration accurate enough to avoid that is far too
-slow for an embedded target. The geometry (perspective correction) is tractable; the
-**appearance gap** — the live camera and the stored map differ in date, season, lighting and
-sensor — is the wall. That negative result is *why* this project uses the camera as a speed
-sensor instead of a localizer. The map-matching path is best treated as an optional refinement
-that occasionally snaps the estimate tighter, never the critical path.
+## Scope & honest limits
 
-## Runnable on-device localizer (`onboard/`)
+- **Target:** ArduPilot/ArduCopter airframes with standard MAVLink telemetry routed to the link.
+- **Onboard localizer:** validated in simulation and cross-builds for the device; **not yet run on
+  powered hardware.** A ~100 m transient can occur right after GPS loss before the range reins the
+  dead-reckoning in; the covariance radius reflects it.
+- **FPV-VO + no-map fusion:** simulation only so far — the richer version to build on top of the runnable
+  localizer.
+- **RF range figures** (~6–11 m 1-σ, ~150 ms, ~4 m close-range floor) come from a recorded comparison
+  against ArduPilot's distance-to-home; validating persistence through a real GPS outage is an open item.
 
-The sims above are the *why*; [`onboard/`](onboard/) is the *thing you run*. It's a
-small C daemon for an Ascent VRX Pro / MAX-class goggle that reads real MAVLink
-telemetry (heading + ground speed) from the public ascent-picker telemetry ring,
-reads the RF link-range the firmware already emits, runs the same range +
-dead-reckoning EKF, and prints a live GPS-loss position fix with a covariance
-radius. Build with `make` (host) or `make cross` (aarch64); `make test` validates
-the MAVLink parser against authoritative **pymavlink** frames and replays a known
-trajectory through the real filter.
+## References
 
-It is **validated in simulation and cross-builds for the target, but has not yet
-run on a powered goggle** — see [`onboard/README.md`](onboard/README.md) for exactly
-what's proven and the bench bring-up checklist.
-
-## Design
-
-`docs/fusion-design.md` sketches the EKF that merges IMU dead-reckoning (continuous backbone),
-the RF range update (shrinks the ring radially), and an opportunistic visual fix (collapses the
-ring to a point when it passes a self-trust gate). The displayed uncertainty is the filter's
-own covariance, not a fixed radius.
-
-## Scope, assumptions, and limits
-
-- **Simulation, not hardware.** These are Monte-Carlo studies over an error budget. They size
-  the concept and locate the failure modes; they do **not** prove it on a real airframe.
-- **Target class.** ArduPilot/ArduCopter airframes exposing standard MAVLink telemetry
-  (`ATTITUDE` for attitude + rates, a barometric height, and a GPS-independent velocity/airspeed
-  source). The ground-side needs access to decoded video frames and a link-range estimate.
-- **The RF range figures** (~6–11 m 1-σ, ~150 ms cadence, small near bias, ~4 m close-range
-  floor) come from a recorded comparison of a digital-FPV-link reported range against ArduPilot's
-  GPS distance-to-home *during GPS availability*. That sizes the ring; it does not by itself prove
-  the range stays valid through a real GPS outage — that's an open validation item.
-- **What would validate it:** a logged flight (FPV video + synchronized ArduPilot telemetry +
-  camera intrinsics/mount) over textured ground with a loiter, GPS enabled so its own velocity is
-  the ground truth the estimator is scored against (the estimator never uses GPS).
-
-## Related work / prior art
-
-Frame access and on-device compute on digital-FPV goggles is an active open area; this project
-builds on the general availability of decoded frames + FC telemetry demonstrated by those
-communities rather than any one platform's internals:
-
-- [ArduPilot](https://ardupilot.org/) / [MAVLink](https://mavlink.io/) — the attitude, height and
-  velocity telemetry this method consumes.
-- [fpvOS](https://github.com/gehee/fpvOS), [PandoraOS](https://github.com/PandorasBuechse/PandoraOS),
-  [AnalogAscention](https://github.com/abdukir/AnalogAscention) — open firmware for digital-FPV
-  hardware (video decode/display pipeline, NPU, frame handling).
-- Classical monocular **visual odometry** and **optical-flow** literature for the speed-from-flow
-  core and the metric-scale-from-height relationship.
+- [ArduPilot](https://ardupilot.org/) / [MAVLink](https://mavlink.io/) — the telemetry this consumes.
+- Classical monocular **visual odometry** / **optical-flow** — the speed-from-flow and scale-from-height basis.
 
 ## License
 
