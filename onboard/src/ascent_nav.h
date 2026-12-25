@@ -57,4 +57,10 @@ int    ring_open (ring_reader *r, const char *path);
 size_t ring_drain(ring_reader *r, mav_parser *p, nav_telem *t, int *restarted);
 void   ring_close(ring_reader *r);
 
+/* ---- widget-independent telemetry source (udp: / serial: / - / ring:) ---- */
+typedef struct { int kind; int fd; ring_reader ring; } telem_src;
+int    telem_open (telem_src *s, const char *spec);
+size_t telem_drain(telem_src *s, mav_parser *p, nav_telem *t, int *restarted);
+void   telem_close(telem_src *s);
+
 #endif

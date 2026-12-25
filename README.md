@@ -16,23 +16,22 @@ Two layers:
   odometry** (ground speed straight from the camera frames) tightens the fix to **~8 m under a loiter,
   with no map match**, and the studies map exactly where it works and where it doesn't.
 
-Independent R&D by TelaMechanica. It consumes standard ArduPilot/MAVLink telemetry and TelaMechanica's
-own open [`ascent-picker`](https://github.com/TelaMechanica/ascent-picker) telemetry interface; the
-navigation method, filter and analysis are original to this project.
+Independent R&D by TelaMechanica. It consumes standard ArduPilot/MAVLink telemetry and depends on no
+other program; the navigation method, filter and analysis are original to this project.
 
 ---
 
 ## How it works
 
 ```mermaid
-%%{init:{'theme':'base','themeVariables':{'fontFamily':'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace','primaryColor':'#f4efe4','primaryBorderColor':'#55637a','primaryTextColor':'#20283a','lineColor':'#55637a','fontSize':'14px'}}}%%
+%%{init:{'theme':'base','themeVariables':{'fontFamily':'"Cascadia Mono","IBM Plex Mono",Consolas,monospace','primaryColor':'#e9e5dc','primaryBorderColor':'#706b63','primaryTextColor':'#0a0a0a','lineColor':'#706b63','fontSize':'14px'}}}%%
 flowchart LR
   IMU["attitude dead-reckoning<br/>(MAVLink ATTITUDE)"] -->|"heading + motion · drifts"| EKF["fusion EKF"]:::accent
   RF["RF link-range<br/>to ground station"] -->|"radial ring · GPS-independent"| EKF
   VO["FPV visual odometry<br/>(forward camera, frame-to-frame)"] -->|"ground speed · map-independent"| EKF
   EKF --> FIX["position + heading<br/>+ covariance radius"]:::pos
-  classDef accent fill:#f4efe4,stroke:#c2560f,stroke-width:2px,color:#20283a;
-  classDef pos fill:#f4efe4,stroke:#5b7a1e,stroke-width:2px,color:#20283a;
+  classDef accent fill:#e9e5dc,stroke:#ff5a1f,stroke-width:2px,color:#0a0a0a;
+  classDef pos fill:#e9e5dc,stroke:#b7f000,stroke-width:2.5px,color:#0a0a0a;
 ```
 
 Three GPS-independent signals, each insufficient alone, cover each other's gaps:
@@ -56,21 +55,21 @@ straight at / away from the station               →  bearing never changes →
 ## Run it (`onboard/`)
 
 ```mermaid
-%%{init:{'theme':'base','themeVariables':{'fontFamily':'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace','primaryColor':'#f4efe4','primaryBorderColor':'#55637a','primaryTextColor':'#20283a','lineColor':'#55637a','fontSize':'14px'}}}%%
+%%{init:{'theme':'base','themeVariables':{'fontFamily':'"Cascadia Mono","IBM Plex Mono",Consolas,monospace','primaryColor':'#e9e5dc','primaryBorderColor':'#706b63','primaryTextColor':'#0a0a0a','lineColor':'#706b63','fontSize':'14px'}}}%%
 flowchart TD
-  TAP["ascent-picker telemetry ring<br/>/tmp/ascent_ttyS2_rx.ring"] -->|MAVLink bytes| PARSE["MAVLink parser<br/>ATTITUDE · VFR_HUD · GPS_RAW_INT · GLOBAL_POSITION_INT"]
-  DIST["RF range source<br/>(emitted Distance)"] -->|"range (m)"| EKF
+  TEL["MAVLink telemetry source<br/>(UDP / serial / stdin — you choose)"] -->|MAVLink bytes| PARSE["MAVLink parser<br/>ATTITUDE · VFR_HUD · GPS_RAW_INT · GLOBAL_POSITION_INT"]
+  DIST["RF range source<br/>(pluggable)"] -->|"range (m)"| EKF
   PARSE -->|"heading · speed · GPS fix"| EKF["range + dead-reckoning EKF"]:::accent
   EKF --> OUT["JSON fix per step<br/>px · py · radius_m · mode"]:::pos
-  classDef accent fill:#f4efe4,stroke:#c2560f,stroke-width:2px,color:#20283a;
-  classDef pos fill:#f4efe4,stroke:#5b7a1e,stroke-width:2px,color:#20283a;
+  classDef accent fill:#e9e5dc,stroke:#ff5a1f,stroke-width:2px,color:#0a0a0a;
+  classDef pos fill:#e9e5dc,stroke:#b7f000,stroke-width:2.5px,color:#0a0a0a;
 ```
 
 ```bash
 cd onboard
 make test     # validate the MAVLink parser (vs pymavlink) + replay the filter
 make cross    # static aarch64 binary for the goggle
-./build/ascent_nav_localizer --ring /tmp/ascent_ttyS2_rx.ring --distance-file /tmp/ascent_distance_m
+./build/ascent_nav_localizer --mavlink udp:14550 --distance-file /tmp/ascent_distance_m
 ```
 
 **Proven today:** MAVLink v1/v2 parse against authoritative reference frames (1150/0), the EKF, the full

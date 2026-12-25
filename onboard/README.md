@@ -16,7 +16,7 @@ This is the *runnable* counterpart to the simulations in the repo root — same
 filter, now reading real inputs on the device.
 
 ```mermaid
-%%{init:{'theme':'base','themeVariables':{'fontFamily':'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace','primaryColor':'#f4efe4','primaryBorderColor':'#55637a','primaryTextColor':'#20283a','lineColor':'#55637a','fontSize':'14px'}}}%%
+%%{init:{'theme':'base','themeVariables':{'fontFamily':'"Cascadia Mono","IBM Plex Mono",Consolas,monospace','primaryColor':'#e9e5dc','primaryBorderColor':'#706b63','primaryTextColor':'#0a0a0a','lineColor':'#706b63','fontSize':'14px'}}}%%
 stateDiagram-v2
   [*] --> no_anchor
   no_anchor --> gps: first GPS fix (set origin)
@@ -29,15 +29,19 @@ stateDiagram-v2
 
 ## What it reads, and why that's safe
 
-| Input | Source | Notes |
-|---|---|---|
-| MAVLink telemetry | the public **ascent-picker** shared-memory ring (`/tmp/ascent_ttyS2_rx.ring`) | read-only consumer of an already-published interface; never opens, owns or restarts any stock process |
-| RF range | pluggable; default parses the **value the firmware already emits** (`Distance:%dm`) | no baseband/ioctl call — reads an existing output |
+**Widget-independent.** The daemon depends on no other program. Both inputs are
+pluggable; you point them at whatever the FC stream and the range value are
+actually reachable on.
 
-The telemetry ring is the interface published in `ascent-picker`
-(`ascent_ring.h`). This daemon vendors a minimal, independent reader matching
-that documented layout. The range source is an abstraction (`read_distance_file`)
-so a fresher adapter can be dropped in without changing the core.
+| Input | Source (`--mavlink` / `--distance-file`) | Notes |
+|---|---|---|
+| MAVLink telemetry | `udp:PORT`, `serial:DEV[:BAUD]`, `-` (stdin), or `ring:PATH` | default `udp:14550`; read-only; never opens, owns or restarts any stock process |
+| RF range | a file carrying the **value the firmware already emits** (`Distance:%dm` or a bare number) | no baseband/ioctl call — reads an existing output |
+
+`telem_src.c` implements the telemetry sources; the range source is an
+abstraction (`read_distance_file`) so a fresher adapter can be dropped in without
+changing the core. The `ring:` option is only for users who already run an
+LD_PRELOAD UART mirror — it is never required, and no other widget is.
 
 ## Build
 
@@ -50,9 +54,8 @@ make test       # host build + offline replay test (needs python3 + pymavlink)
 ## Run (on the goggle)
 
 ```bash
-# telemetry tap must be loaded (see ascent-picker); then, as a DISTINCT process,
-# NOT by restarting any stock service:
-./ascent_nav_localizer --ring /tmp/ascent_ttyS2_rx.ring \
+# run as a DISTINCT process; never restart any stock service:
+./ascent_nav_localizer --mavlink udp:14550 \
                        --distance-file /tmp/ascent_distance_m \
                        --range-sigma 6 --hz 5
 # emits one JSON fix per step:
@@ -86,16 +89,17 @@ velocity), then replays them through the real parser + EKF:
   Smooth maneuvering (loiter/orbit) converges; straight radial run-out stays weak
   (unobservable cross-track) — matching the observability analysis in the root sims.
 - **NOT yet proven — on the actual powered goggle.** This has **not** run on a MAX
-  or Pro. It needs the live telemetry tap and a live distance source, and the live
-  path (ring attach, distance parse, timing) is **bench-unverified**. Treat it as a
+  or Pro. It needs a live MAVLink feed and a live distance source, and the live path
+  (source read, distance parse, timing) is **bench-unverified**. Treat it as a
   tested-in-simulation daemon that is ready for a bench bring-up, not a qualified
   feature.
 
 ## Bench bring-up checklist (when hardware is available)
 
-1. Load the telemetry tap (ascent-picker) so `/tmp/ascent_ttyS2_rx.ring` exists.
-2. Confirm the FC routes `ATTITUDE`, `VFR_HUD`, `GPS_RAW_INT`, `GLOBAL_POSITION_INT`
-   over the link (run with `--hz 1` and watch `mode`/`gps_fix`).
+1. Get the FC MAVLink stream to a source the daemon can read — a UDP port, a serial
+   device, or stdin — however it is reachable on your setup. No other program required.
+2. Confirm it routes `ATTITUDE`, `VFR_HUD`, `GPS_RAW_INT`, `GLOBAL_POSITION_INT`
+   (run with `--hz 1` and watch `mode`/`gps_fix`).
 3. Point `--distance-file` at a source carrying the emitted `Distance` value.
-4. Run as a **distinct process**; do **not** restart `ar_ldy_gnd` / GlassesUI.
+4. Run as a **distinct process**; do **not** restart any stock service.
 5. Fly a loiter through a GPS-denied segment; compare the fix against logged GPS.

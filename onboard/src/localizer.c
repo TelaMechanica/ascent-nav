@@ -1,14 +1,16 @@
 /* localizer.c — on-device GPS-loss localizer daemon.
  *
- * LIVE:   --ring /tmp/ascent_ttyS2_rx.ring  --distance-file /tmp/ascent_distance_m
- *         Reads MAVLink from the public ascent-picker ring and the RF range from
- *         the emitted-distance file; prints a JSON fix line each step.
+ * LIVE:   --mavlink udp:14550  --distance-file /tmp/ascent_distance_m
+ *         Reads the FC MAVLink stream from a telemetry source you choose (UDP,
+ *         serial, stdin, or an optional ring) and the RF range from the distance
+ *         source; prints a JSON fix line each step.
  * REPLAY: --replay-csv FILE   (columns: t_ms,mav_hex,range_m,truth_x,truth_y)
  *         Deterministic offline run for host testing (see test/).
  *
- * The RF range source is pluggable: the default LIVE reader parses the value the
- * firmware already emits ("Distance:%dm" or a bare number). It never calls any
- * baseband/ioctl interface. Scope: ArduPilot/ArduCopter + MAVLink.
+ * Widget-independent: it depends on no other program. Both the telemetry source
+ * (see telem_src.c) and the RF range source are pluggable; the default range
+ * reader parses the value the firmware already emits ("Distance:%dm" or a bare
+ * number) and never calls any baseband/ioctl interface. Scope: ArduPilot + MAVLink.
  */
 #include "ascent_nav.h"
 #include <stdio.h>
@@ -107,15 +109,19 @@ static int run_replay(const char *csv, double sigma, double q){
     return 0;
 }
 
-static int run_live(const char *ring_path, const char *dist_path, double sigma, double q, double hz){
-    ring_reader r;
-    if(!ring_open(&r,ring_path)){ fprintf(stderr,"cannot open ring %s (is the tap loaded?)\n",ring_path); return 2; }
+static int run_live(const char *telem_spec, const char *dist_path, double sigma, double q, double hz){
+    telem_src ts;
+    if(!telem_open(&ts,telem_spec)){
+        fprintf(stderr,"cannot open telemetry source '%s'\n"
+                       "  try: udp:14550 | serial:/dev/ttyS3:115200 | - (stdin) | ring:/path\n",telem_spec);
+        return 2;
+    }
     nav_state s; nav_init(&s,sigma,q);
     mav_parser p; mav_reset(&p);
     nav_telem t; memset(&t,0,sizeof t);
     double period=1.0/(hz>0?hz:5.0), last=now_s();
     for(;;){
-        int restarted=0; ring_drain(&r,&p,&t,&restarted);
+        int restarted=0; telem_drain(&ts,&p,&t,&restarted);
         double tn=now_s(), dt=tn-last;
         if(dt>=period){
             double range_m=read_distance_file(dist_path);
@@ -125,23 +131,25 @@ static int run_live(const char *ring_path, const char *dist_path, double sigma, 
         }
         usleep(10000);
     }
-    ring_close(&r); return 0;
+    telem_close(&ts); return 0;
 }
 
 int main(int argc,char**argv){
-    const char *ring="/tmp/ascent_ttyS2_rx.ring", *dist="/tmp/ascent_distance_m", *replay=NULL;
+    const char *mavlink="udp:14550", *dist="/tmp/ascent_distance_m", *replay=NULL;
     double sigma=6.0, q=1.5, hz=5.0;
     for(int i=1;i<argc;i++){
-        if(!strcmp(argv[i],"--ring")&&i+1<argc) ring=argv[++i];
+        if(!strcmp(argv[i],"--mavlink")&&i+1<argc) mavlink=argv[++i];
         else if(!strcmp(argv[i],"--distance-file")&&i+1<argc) dist=argv[++i];
         else if(!strcmp(argv[i],"--replay-csv")&&i+1<argc) replay=argv[++i];
         else if(!strcmp(argv[i],"--range-sigma")&&i+1<argc) sigma=atof(argv[++i]);
         else if(!strcmp(argv[i],"--q")&&i+1<argc) q=atof(argv[++i]);
         else if(!strcmp(argv[i],"--hz")&&i+1<argc) hz=atof(argv[++i]);
         else if(!strcmp(argv[i],"--help")){
-            printf("usage: %s [--ring PATH --distance-file PATH | --replay-csv FILE] "
-                   "[--range-sigma M] [--q M] [--hz N]\n",argv[0]); return 0;
+            printf("usage: %s [--mavlink SRC --distance-file PATH | --replay-csv FILE]"
+                   " [--range-sigma M] [--q M] [--hz N]\n"
+                   "  --mavlink SRC   udp:PORT | serial:DEV[:BAUD] | - (stdin) | ring:PATH"
+                   "   (default udp:14550)\n",argv[0]); return 0;
         }
     }
-    return replay ? run_replay(replay,sigma,q) : run_live(ring,dist,sigma,q,hz);
+    return replay ? run_replay(replay,sigma,q) : run_live(mavlink,dist,sigma,q,hz);
 }

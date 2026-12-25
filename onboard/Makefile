@@ -3,7 +3,7 @@
 #   make cross      aarch64 build for the MAX/Pro (./build/ascent_nav_localizer.aarch64)
 #   make test       build host + run the offline replay test (needs python3+pymavlink)
 #   make clean
-SRC    := src/mav_min.c src/ring_reader.c src/ekf.c src/localizer.c
+SRC    := src/mav_min.c src/ring_reader.c src/telem_src.c src/ekf.c src/localizer.c
 CFLAGS := -O2 -std=gnu11 -Wall -Wextra -Isrc
 LDLIBS := -lm
 CROSS  ?= aarch64-linux-gnu-gcc
